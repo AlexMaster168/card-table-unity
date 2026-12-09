@@ -1,0 +1,19 @@
+# Unity
+CardGames/[Ll]ibrary/
+CardGames/[Tt]emp/
+CardGames/[Oo]bj/
+CardGames/[Ll]ogs/
+CardGames/[Uu]ser[Ss]ettings/
+CardGames/*.csproj
+CardGames/*.sln
+CardGames/.vs/
+*.pidb
+*.booproj
+*.suo
+*.user
+
+# Build output / logs
+Build/
+dist/
+Logs/
+*.log
