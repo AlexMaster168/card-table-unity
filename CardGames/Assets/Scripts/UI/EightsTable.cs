@@ -11,6 +11,8 @@ namespace CardGames.UI
     public class EightsTable : MonoBehaviour
     {
         App app;
+        GameSettings settings;
+        ScoreBook.Match match;
         EightsGame game;
         System.Random rng;
         RectTransform layer;
@@ -20,6 +22,7 @@ namespace CardGames.UI
         public void Init(App app, GameSettings s, RectTransform parent)
         {
             this.app = app;
+            settings = s;
             rng = new System.Random();
 
             var players = new List<EightsPlayer> { new EightsPlayer { Name = "Вы", IsHuman = true } };
@@ -27,6 +30,7 @@ namespace CardGames.UI
                 players.Add(new EightsPlayer { Name = $"Бот {i + 1}", Level = s.LevelFor(i) });
 
             game = new EightsGame(players, rng.Next());
+            match = ScoreBook.Current(s, players.Select(p => p.Name).ToList());
             game.Log += AddLog;
             game.Sfx += SoundManager.Play;
 
@@ -69,9 +73,16 @@ namespace CardGames.UI
             yield return new WaitForSeconds(0.7f);
             bool won = game.Winner == 0;
             SoundManager.Play(won ? "win" : "lose");
+            // места: победитель, дальше — у кого меньше карт осталось
+            var places = new List<int> { game.Winner };
+            places.AddRange(Enumerable.Range(0, game.Players.Count).Where(i => i != game.Winner)
+                .OrderBy(i => game.Players[i].Hand.Count));
+            var gained = ScoreBook.RecordPlaces(settings, match, places);
+            Redraw(); // панель счёта с новыми очками — под оверлеем
             TableUI.GameOver(layer, won ? "Победа!" : "Поражение",
                 won ? "Вы первым избавились от карт." : $"Первым скинул карты {game.Players[game.Winner].Name}.",
-                won, app.StartGame, app.ShowMenu);
+                won, app.StartGame, app.ShowMenu,
+                $"Счёт · сыграно {match.Rounds} (остальные места — по числу карт)\n{ScoreBook.MatchLine(match, gained)}");
         }
 
         List<EightsAction> HumanLegal => game.Current == 0 && !game.GameOver ? game.GetLegalActions(0) : new List<EightsAction>();
@@ -174,6 +185,7 @@ namespace CardGames.UI
             if (legal.Any(a => a.Type == EightsActionType.Pass))
                 UIKit.Button(L, "Пас", new Vector2(830, by), new Vector2(220, 74), UIKit.BtnGreen, () => Do(EightsAction.Pass()), 32);
 
+            TableUI.ScorePanel(L, new Vector2(790, -40), match);
             TableUI.LogBox(L, new Vector2(-760, -320), new Vector2(380, 190), log.Skip(Mathf.Max(0, log.Count - 6)).ToList());
 
             if (pendingEight.HasValue) SuitPicker(L, pendingEight.Value);

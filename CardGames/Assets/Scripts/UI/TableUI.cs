@@ -19,7 +19,7 @@ namespace CardGames.UI
         }
 
         public static void Opponent(Transform parent, Vector2 pos, string name, BotLevel level, int cards,
-            string role, bool active, bool isOut, bool rainbowBacks = false)
+            string role, bool active, bool isOut, bool rainbowBacks = false, string outText = null)
         {
             if (active)
             {
@@ -34,7 +34,7 @@ namespace CardGames.UI
 
             if (isOut)
             {
-                UIKit.TextAt(t, "вышел из игры", 26, new Color(0.6f, 0.9f, 0.6f), new Vector2(0, -5), new Vector2(360, 60));
+                UIKit.TextAt(t, outText ?? "вышел из игры", 26, new Color(0.6f, 0.9f, 0.6f), new Vector2(0, -5), new Vector2(360, 60));
                 return;
             }
 
@@ -88,17 +88,45 @@ namespace CardGames.UI
             txt.rectTransform.offsetMax = new Vector2(-14, -10);
         }
 
-        public static void GameOver(Transform parent, string title, string subtitle, bool good, Action again, Action menu)
+        public static void GameOver(Transform parent, string title, string subtitle, bool good, Action again, Action menu,
+            string score = null)
         {
             var veil = UIKit.Image(parent, "GameOverVeil", new Color(0, 0, 0, 0.6f), false);
             UIKit.Stretch(veil.rectTransform);
             veil.raycastTarget = true;
-            var panel = UIKit.Box(veil.transform, new Vector2(0, 20), new Vector2(760, 420), new Color(0.1f, 0.13f, 0.17f, 0.97f));
+            var panel = UIKit.Box(veil.transform, new Vector2(0, 20), new Vector2(980, 520), new Color(0.1f, 0.13f, 0.17f, 0.97f));
             UIKit.TextAt(panel.transform, title, 56, good ? UIKit.Gold : new Color(1f, 0.5f, 0.45f),
-                new Vector2(0, 110), new Vector2(720, 90), TextAnchor.MiddleCenter, FontStyle.Bold);
-            UIKit.TextAt(panel.transform, subtitle, 28, Color.white, new Vector2(0, 20), new Vector2(700, 90));
-            UIKit.Button(panel.transform, "Ещё раз", new Vector2(-150, -120), new Vector2(260, 80), UIKit.BtnGreen, again, 32);
-            UIKit.Button(panel.transform, "В меню", new Vector2(150, -120), new Vector2(260, 80), UIKit.BtnGray, menu, 32);
+                new Vector2(0, 175), new Vector2(940, 90), TextAnchor.MiddleCenter, FontStyle.Bold);
+            UIKit.TextAt(panel.transform, subtitle, 28, Color.white, new Vector2(0, 75), new Vector2(920, 110));
+            if (score != null)
+            {
+                var sb = UIKit.Box(panel.transform, new Vector2(0, -45), new Vector2(920, 110), new Color(0, 0, 0, 0.3f));
+                UIKit.Text(sb.transform, score, 26, new Color(0.92f, 0.95f, 1f), TextAnchor.MiddleCenter);
+            }
+            UIKit.Button(panel.transform, "Ещё раз", new Vector2(-150, -180), new Vector2(260, 80), UIKit.BtnGreen, again, 32);
+            UIKit.Button(panel.transform, "В меню", new Vector2(150, -180), new Vector2(260, 80), UIKit.BtnGray, menu, 32);
+        }
+
+        /// <summary>Панель счёта матча справа на столе.</summary>
+        public static void ScorePanel(Transform parent, Vector2 pos, ScoreBook.Match m)
+        {
+            int n = m.Names.Length;
+            float h = 56 + n * 32;
+            var box = UIKit.Box(parent, pos, new Vector2(250, h), new Color(0, 0, 0, 0.35f));
+            UIKit.TextAt(box.transform, m.Rounds == 0 ? "Счёт" : $"Счёт · сыграно {m.Rounds}", 22, UIKit.Gold,
+                new Vector2(0, h / 2 - 22), new Vector2(230, 30), TextAnchor.MiddleCenter, FontStyle.Bold);
+            var order = new List<int>();
+            for (int i = 0; i < n; i++) order.Add(i);
+            order.Sort((a, b) => m.Points[b] != m.Points[a] ? m.Points[b] - m.Points[a] : a - b);
+            for (int k = 0; k < n; k++)
+            {
+                int i = order[k];
+                float y = h / 2 - 56 - k * 32 + 4;
+                var col = i == 0 ? new Color(1f, 0.92f, 0.6f) : new Color(0.9f, 0.94f, 1f);
+                UIKit.TextAt(box.transform, m.Names[i], 22, col, new Vector2(-30, y), new Vector2(160, 30), TextAnchor.MiddleLeft);
+                UIKit.TextAt(box.transform, m.Points[i].ToString(), 24, col, new Vector2(85, y), new Vector2(60, 30),
+                    TextAnchor.MiddleRight, FontStyle.Bold);
+            }
         }
     }
 }

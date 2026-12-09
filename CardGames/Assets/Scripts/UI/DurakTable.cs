@@ -16,6 +16,7 @@ namespace CardGames.UI
         System.Random rng;
         RectTransform layer;
         Card? selected;
+        ScoreBook.Match match;
         readonly List<string> log = new List<string>();
 
         public void Init(App app, GameSettings s, RectTransform parent)
@@ -29,7 +30,8 @@ namespace CardGames.UI
                 players.Add(new DurakPlayer { Name = $"Бот {i + 1}", Level = s.LevelFor(i) });
 
             var mode = s.Kind == GameKind.DurakPerevodnoy ? DurakMode.Perevodnoy : DurakMode.Podkidnoy;
-            game = new DurakGame(mode, players, rng.Next());
+            game = new DurakGame(mode, players, rng.Next(), s.Proezdnye);
+            match = ScoreBook.Current(s, players.Select(p => p.Name).ToList());
             game.Log += AddLog;
             game.Sfx += SoundManager.Play;
 
@@ -58,7 +60,7 @@ namespace CardGames.UI
             while (game.Phase != DurakPhase.GameOver)
             {
                 int p = game.CurrentActor;
-                if (game.Players[p].IsHuman)
+                if (game.Players[p].IsHuman && !App.DebugAutoHuman)
                 {
                     yield return null;
                     continue;
@@ -98,9 +100,14 @@ namespace CardGames.UI
             {
                 var defs = legal.Where(a => a.Type == DurakActionType.Defend && a.Card == c).ToList();
                 bool canTransfer = legal.Any(a => a.Type == DurakActionType.Transfer && a.Card == c);
-                if (defs.Count == 1 && !canTransfer) { Do(defs[0]); return; }
-                if (defs.Count == 0 && canTransfer) { Do(DurakAction.Transfer(c)); return; }
-                if (defs.Count == 0) return;
+                bool canShow = legal.Any(a => a.Type == DurakActionType.Show && a.Card == c);
+                int options = defs.Count + (canTransfer ? 1 : 0) + (canShow ? 1 : 0);
+                if (options == 0) return;
+                if (options == 1)
+                {
+                    Do(defs.Count == 1 ? defs[0] : canTransfer ? DurakAction.Transfer(c) : DurakAction.Show(c));
+                    return;
+                }
                 selected = selected == c ? (Card?)null : c;
                 Redraw();
                 return;
@@ -127,7 +134,7 @@ namespace CardGames.UI
             var me = game.Players[0];
 
             UIKit.Button(L, "‹ Меню", new Vector2(-840, 505), new Vector2(200, 54), UIKit.BtnGray, app.ShowMenu, 26);
-            UIKit.TextAt(L, game.Mode == DurakMode.Perevodnoy ? "Дурак переводной" : "Дурак подкидной", 34, UIKit.Gold,
+            UIKit.TextAt(L, game.Mode == DurakMode.Perevodnoy ? (game.Proezdnye ? "Дурак переводной · проездные" : "Дурак переводной") : "Дурак подкидной", 34, UIKit.Gold,
                 new Vector2(0, 505), new Vector2(800, 54), TextAnchor.MiddleCenter, FontStyle.Bold);
 
             // соперники
@@ -186,6 +193,7 @@ namespace CardGames.UI
             // рука игрока
             var hand = me.Hand.OrderBy(c => c.Suit == game.Trump ? 1 : 0).ThenBy(c => (int)c.Suit).ThenBy(c => c.Rank).ToList();
             var playable = new HashSet<Card>(legal.Where(a => a.Type != DurakActionType.Take && a.Type != DurakActionType.Pass).Select(a => a.Card));
+            var showCard = legal.Where(a => a.Type == DurakActionType.Show).Select(a => (Card?)a.Card).FirstOrDefault();
             bool myTurn = legal.Count > 0;
             TableUI.Hand(L, hand,
                 c => playable.Contains(c) ? CardView.GlowPlayable : (Color?)null,
@@ -198,6 +206,13 @@ namespace CardGames.UI
                 TextAnchor.MiddleCenter, FontStyle.Bold).gameObject.AddComponent<UnityEngine.UI.Shadow>();
 
             float by = -300;
+            if (showCard.HasValue)
+            {
+                var sc = showCard.Value;
+                UIKit.Button(L, $"Проездной {sc}", new Vector2(830, by), new Vector2(230, 74), new Color(0.55f, 0.3f, 0.8f),
+                    () => Do(DurakAction.Show(sc)), 26);
+                by -= 90;
+            }
             if (selected.HasValue && legal.Any(a => a.Type == DurakActionType.Transfer && a.Card == selected.Value))
             {
                 var c = selected.Value;
@@ -213,12 +228,14 @@ namespace CardGames.UI
                 UIKit.Button(L, game.DefenderTaking ? "Пас" : "Бито", new Vector2(830, by), new Vector2(210, 74),
                     UIKit.BtnGreen, () => Do(DurakAction.Pass()), 32);
 
+            TableUI.ScorePanel(L, new Vector2(790, -40), match);
             TableUI.LogBox(L, new Vector2(-760, -320), new Vector2(380, 190), log.Skip(Mathf.Max(0, log.Count - 6)).ToList());
         }
 
         string RoleOf(int j)
         {
-            if (game.Phase == DurakPhase.GameOver) return j == game.Loser ? "ДУРАК" : "";
+            if (game.Phase == DurakPhase.GameOver)
+                return j == game.Loser ? (game.Pogony > 0 ? "ДУРАК · погоны" : "ДУРАК") : (j == game.PogonyBy ? "погоны!" : "");
             if (j == game.Defender) return game.DefenderTaking ? "берёт" : "отбивается";
             if (j == game.Attacker) return "ходит";
             return "";
@@ -236,6 +253,8 @@ namespace CardGames.UI
                     return "Ваш ход — выберите карту для атаки";
                 case DurakPhase.Defend:
                     if (selected.HasValue) return "Теперь кликните подсвеченную карту на столе";
+                    if (legal.Any(a => a.Type == DurakActionType.Show))
+                        return "Можно показать проездной козырь — перевод без потери карты";
                     return legal.Any(a => a.Type == DurakActionType.Transfer)
                         ? "Отбивайтесь, переводите или берите"
                         : "Отбивайтесь или берите";
@@ -251,10 +270,19 @@ namespace CardGames.UI
             bool lost = game.Loser == 0;
             bool draw = game.Loser < 0;
             SoundManager.Play(lost ? "lose" : "win");
-            string title = draw ? "Ничья!" : lost ? "Вы — дурак!" : "Победа!";
+            bool pog = game.Pogony > 0;
+            string pogWord = game.Pogony == 2 ? "двойные погоны" : "погоны";
+            string title = draw ? "Ничья!" : lost ? (pog ? "Дурак с погонами!" : "Вы — дурак!") :
+                game.PogonyBy == 0 ? "Победа с погонами!" : "Победа!";
             string sub = draw ? "Все вышли одновременно." :
-                lost ? "Не повезло. Реванш?" : $"Дураком остался {game.Players[game.Loser].Name}.";
-            TableUI.GameOver(layer, title, sub, !lost, app.StartGame, app.ShowMenu);
+                lost ? (pog ? $"{game.Players[game.PogonyBy].Name} вышел на шестёрке — вам {pogWord}." : "Не повезло. Реванш?") :
+                game.PogonyBy == 0 ? $"Вы вышли на шестёрке — {game.Players[game.Loser].Name} в погонах (+{game.Pogony} к счёту)." :
+                $"Дураком остался {game.Players[game.Loser].Name}" +
+                (pog ? $" — {game.Players[game.PogonyBy].Name} повесил ему {pogWord}." : ".");
+            var gained = ScoreBook.RecordDurak(settings, match, game.Loser, game.Pogony, game.PogonyBy);
+            Redraw(); // панель счёта с новыми очками — под оверлеем
+            TableUI.GameOver(layer, title, sub, !lost, app.StartGame, app.ShowMenu,
+                $"Счёт · сыграно {match.Rounds}\n{ScoreBook.MatchLine(match, gained)}");
         }
     }
 }

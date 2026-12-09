@@ -15,7 +15,8 @@ namespace CardGames.Durak
         GameOver
     }
 
-    public enum DurakActionType { Attack, Defend, Transfer, Take, Pass }
+    /// <summary>Show — «проездной»: показать козырь ранга атаки и перевести, не выкладывая его.</summary>
+    public enum DurakActionType { Attack, Defend, Transfer, Take, Pass, Show }
 
     public struct DurakAction
     {
@@ -27,6 +28,7 @@ namespace CardGames.Durak
         public static DurakAction Defend(Card c, int target) => new DurakAction { Type = DurakActionType.Defend, Card = c, Target = target };
         public static DurakAction Transfer(Card c) => new DurakAction { Type = DurakActionType.Transfer, Card = c, Target = -1 };
         public static DurakAction Take() => new DurakAction { Type = DurakActionType.Take, Target = -1 };
+        public static DurakAction Show(Card c) => new DurakAction { Type = DurakActionType.Show, Card = c, Target = -1 };
         public static DurakAction Pass() => new DurakAction { Type = DurakActionType.Pass, Target = -1 };
 
         public bool SameAs(DurakAction o) => o.Type == Type && o.Card == Card && o.Target == Target;
@@ -58,6 +60,8 @@ namespace CardGames.Durak
         public const int MaxAttacks = 6;
 
         public readonly DurakMode Mode;
+        /// <summary>Разрешены «проездные» (только в переводном).</summary>
+        public readonly bool Proezdnye;
         public readonly List<DurakPlayer> Players;
         public readonly List<Card> Deck = new List<Card>();     // последний элемент — верх колоды, [0] — козырь
         public readonly List<Card> Discard = new List<Card>();
@@ -74,6 +78,10 @@ namespace CardGames.Durak
         public int Loser { get; private set; } = -1;
         public int BoutNumber { get; private set; }
         public readonly List<int> FinishOrder = new List<int>();
+        /// <summary>Погоны: сколько шестёрок (1–2) «повесили» дураку последним ходом. 0 — без погон.</summary>
+        public int Pogony { get; private set; }
+        /// <summary>Кто повесил погоны (-1 — никто).</summary>
+        public int PogonyBy { get; private set; } = -1;
 
         public event Action<string> Log;
         /// <summary>Тип события для звуков/анимаций: "play", "beat", "take", "bito", "transfer", "deal".</summary>
@@ -82,10 +90,15 @@ namespace CardGames.Durak
         readonly List<int> throwOrder = new List<int>();
         int throwCursor;
         int throwPasses;
+        /// <summary>Козыри, уже показанные проездным в этом коне.</summary>
+        readonly HashSet<Card> shownThisBout = new HashSet<Card>();
+        /// <summary>Карты, которые каждый игрок выложил в текущем коне (по порядку).</summary>
+        readonly Dictionary<int, List<Card>> playedThisBout = new Dictionary<int, List<Card>>();
 
-        public DurakGame(DurakMode mode, List<DurakPlayer> players, int seed)
+        public DurakGame(DurakMode mode, List<DurakPlayer> players, int seed, bool proezdnye = false)
         {
             Mode = mode;
+            Proezdnye = proezdnye && mode == DurakMode.Perevodnoy;
             Players = players;
             for (int i = 0; i < players.Count; i++) players[i].Id = i;
 
@@ -153,7 +166,19 @@ namespace CardGames.Durak
         public bool CanAddAttack() =>
             Table.Count < MaxAttacks && UnbeatenCount + 1 <= Players[Defender].Hand.Count;
 
-        public bool CanTransfer(out int newDefender)
+        public bool CanTransfer(out int newDefender) => TransferTarget(1, out newDefender);
+
+        /// <summary>Можно ли перевести проездным (карта не добавляется на стол).</summary>
+        public bool CanShow(out int newDefender)
+        {
+            newDefender = -1;
+            return Proezdnye && TransferTarget(0, out newDefender);
+        }
+
+        public bool IsShowCard(Card c) =>
+            Table.Count > 0 && c.Suit == Trump && c.Rank == Table[0].Attack.Rank && !shownThisBout.Contains(c);
+
+        bool TransferTarget(int added, out int newDefender)
         {
             newDefender = -1;
             if (Mode != DurakMode.Perevodnoy || Phase != DurakPhase.Defend || DefenderTaking) return false;
@@ -162,8 +187,8 @@ namespace CardGames.Durak
             if (Table.Any(p => p.Attack.Rank != rank)) return false;
             newDefender = NextActive(Defender);
             if (newDefender == Defender) return false;
-            if (Table.Count + 1 > MaxAttacks) return false;
-            if (Players[newDefender].Hand.Count < Table.Count + 1) return false;
+            if (Table.Count + added > MaxAttacks) return false;
+            if (Players[newDefender].Hand.Count < Table.Count + added) return false;
             return true;
         }
 
@@ -203,6 +228,9 @@ namespace CardGames.Durak
                         foreach (var c in hand)
                             if (c.Rank == rank) res.Add(DurakAction.Transfer(c));
                     }
+                    if (CanShow(out _))
+                        foreach (var c in hand)
+                            if (IsShowCard(c)) res.Add(DurakAction.Show(c));
                     res.Add(DurakAction.Take());
                     break;
 
@@ -271,6 +299,18 @@ namespace CardGames.Durak
                     CurrentActor = nd;
                     break;
 
+                case DurakActionType.Show:
+                {
+                    CanShow(out int sd);
+                    shownThisBout.Add(a.Card);
+                    pl.KnownCards.Add(a.Card); // все видели этот козырь
+                    Log?.Invoke($"{pl.Name} показывает проездной {a.Card} — перевод на {Players[sd].Name}");
+                    Sfx?.Invoke("transfer");
+                    Defender = sd;
+                    CurrentActor = sd;
+                    break;
+                }
+
                 case DurakActionType.Take:
                     DefenderTaking = true;
                     Log?.Invoke($"{pl.Name} берёт");
@@ -288,6 +328,9 @@ namespace CardGames.Durak
 
         void RemoveFromHand(DurakPlayer pl, Card c)
         {
+            if (!playedThisBout.TryGetValue(pl.Id, out var list))
+                playedThisBout[pl.Id] = list = new List<Card>();
+            list.Add(c);
             pl.Hand.Remove(c);
             pl.KnownCards.Remove(c);
         }
@@ -298,6 +341,8 @@ namespace CardGames.Durak
             Attacker = attacker;
             Defender = NextActive(attacker);
             DefenderTaking = false;
+            shownThisBout.Clear();
+            playedThisBout.Clear();
             Table.Clear();
             Phase = DurakPhase.Attack;
             CurrentActor = attacker;
@@ -388,6 +433,7 @@ namespace CardGames.Durak
                 }
             if (dealt) Sfx?.Invoke("deal");
 
+            var newlyOut = new List<int>();
             for (int i = 0; i < n; i++)
             {
                 var p = Players[i];
@@ -395,6 +441,7 @@ namespace CardGames.Durak
                 {
                     p.Out = true;
                     FinishOrder.Add(i);
+                    newlyOut.Add(i);
                     Log?.Invoke($"{p.Name} вышел из игры");
                 }
             }
@@ -405,6 +452,7 @@ namespace CardGames.Durak
                 Phase = DurakPhase.GameOver;
                 Loser = active == 1 ? Players.FindIndex(p => !p.Out) : -1;
                 Log?.Invoke(Loser >= 0 ? $"Дурак — {Players[Loser].Name}!" : "Ничья!");
+                if (Loser >= 0) CheckPogony(newlyOut);
                 return;
             }
 
@@ -412,6 +460,24 @@ namespace CardGames.Durak
                 ? NextActive(Defender)
                 : (Players[Defender].Out ? NextActive(Defender) : Defender);
             StartBout(next);
+        }
+
+        /// <summary>
+        /// Погоны: тот, кто последним ходом вышел и оставил дурака, сбросил последней картой шестёрку.
+        /// Сколько шестёрок он выложил в этом коне — столько погон (максимум 2, плеч всего два).
+        /// </summary>
+        void CheckPogony(List<int> newlyOut)
+        {
+            foreach (int i in newlyOut)
+            {
+                if (!playedThisBout.TryGetValue(i, out var cards) || cards.Count == 0) continue;
+                if (cards[cards.Count - 1].Rank != 6) continue;
+                Pogony = Math.Min(2, cards.Count(c => c.Rank == 6));
+                PogonyBy = i;
+                Log?.Invoke($"{Players[i].Name} вышел на шестёрке — дураку погоны{(Pogony == 2 ? " (двойные)" : "")}!");
+                Sfx?.Invoke("win");
+                return;
+            }
         }
     }
 }

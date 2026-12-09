@@ -31,7 +31,8 @@ namespace CardGames.Rainbow
             bool hard = level == BotLevel.Hard;
             var hand = g.Players[me].Hand;
             int n = g.Players.Count;
-            int minOpp = g.Players.Where(p => p.Id != me).Min(p => p.Hand.Count);
+            int active = g.ActiveCount;
+            int minOpp = g.Players.Where(p => p.Id != me && !p.Out).Min(p => p.Hand.Count);
 
             RAction best = plays[0];
             double bestScore = double.MinValue;
@@ -49,8 +50,9 @@ namespace CardGames.Rainbow
                 }
 
                 int dir = g.Direction;
-                if (c.Kind == RKind.Reverse && n > 2) dir = -dir;
-                int next = (((me + dir) % n) + n) % n;
+                if (c.Kind == RKind.Reverse && active > 2) dir = -dir;
+                int next = me;
+                do next = (((next + dir) % n) + n) % n; while (g.Players[next].Out && next != me);
                 int nextCards = g.Players[next].Hand.Count;
 
                 if (c.Kind == RKind.Plus2) score += nextCards <= 3 ? 4 : 1;
@@ -67,13 +69,13 @@ namespace CardGames.Rainbow
                             (c.Kind == RKind.Number ? x.Kind == RKind.Number && x.Number == c.Number : x.Kind == c.Kind));
                     // «Дубль» с продолжением = минус две карты за ход
                     bool extraTurn = c.Kind == RKind.Double ||
-                                     (n == 2 && (c.Kind == RKind.Skip || c.Kind == RKind.Reverse));
+                                     (active == 2 && (c.Kind == RKind.Skip || c.Kind == RKind.Reverse));
                     if (extraTurn && rest.Any(x => !x.IsWild && x.Color == c.Color)) score += 2.5;
                     // вдвоём +2 тоже бьёт по единственному сопернику — отдаём сразу
-                    if (n == 2 && c.Kind == RKind.Plus2) score += 1.5;
-                    if (c.Kind == RKind.Reverse && n > 2)
+                    if (active == 2 && c.Kind == RKind.Plus2) score += 1.5;
+                    if (c.Kind == RKind.Reverse && active > 2)
                     {
-                        int oldNext = (((me + g.Direction) % n) + n) % n;
+                        int oldNext = g.NextIndex(me);
                         score += g.Players[oldNext].Hand.Count < nextCards ? 2.5 : -1;
                     }
                     if (rest.Count == 1 && rest[0].IsWild) score += 3;

@@ -8,7 +8,8 @@ namespace CardGames.Rainbow
     /// <summary>
     /// «Радуга» — сбрасывалка с собственной цветной колодой (72 карты):
     /// 5 цветов × (числа 1–9, Пропуск, Разворот, +2, Дубль) + 4 «Радуги» + 3 «Бури».
-    /// Кладём карту того же цвета или того же значения. Кто первый скинул все карты — победил.
+    /// Кладём карту того же цвета или того же значения. Скинул все карты — вышел и занял место;
+    /// игра идёт до последнего, кто остался с картами — проиграл.
     /// Пропуск — следующий пропускает ход; Разворот — смена направления;
     /// +2 — следующий берёт 2 (можно перебить своей +2, штраф копится);
     /// Дубль — сразу ходишь ещё раз; Радуга — заказ цвета; Буря — все соперники тянут по карте + заказ цвета.
@@ -136,6 +137,8 @@ namespace CardGames.Rainbow
         public BotLevel Level;
         /// <summary>Нажал «Последняя!» перед ходом, после которого останется одна карта.</summary>
         public bool AnnouncedLast;
+        /// <summary>Скинул все карты и вышел из игры.</summary>
+        public bool Out;
         public readonly List<RCard> Hand = new List<RCard>();
         public readonly HashSet<RColor> LacksColors = new HashSet<RColor>();
     }
@@ -159,7 +162,13 @@ namespace CardGames.Rainbow
         /// <summary>После «Дубля» игрок ходит ещё раз (без добора).</summary>
         public bool BonusPlay { get; private set; }
         public bool GameOver { get; private set; }
-        public int Winner { get; private set; } = -1;
+        /// <summary>Первый вышедший.</summary>
+        public int Winner => FinishOrder.Count > 0 ? FinishOrder[0] : -1;
+        /// <summary>Последний оставшийся с картами.</summary>
+        public int Loser { get; private set; } = -1;
+        /// <summary>Порядок мест: к концу игры — все игроки, от первого к последнему.</summary>
+        public readonly List<int> FinishOrder = new List<int>();
+        public int ActiveCount => Players.Count(x => !x.Out);
 
         public event Action<string> Log;
         public event Action<string> Sfx;
@@ -230,10 +239,19 @@ namespace CardGames.Rainbow
                 : c.Kind == top.Kind;
         }
 
+        /// <summary>Следующий по направлению игрок, ещё не вышедший из игры (вышедшие пропускаются).</summary>
         public int NextIndex(int from, int steps = 1)
         {
-            int n = Players.Count;
-            return (((from + Direction * steps) % n) + n) % n;
+            int n = Players.Count, cur = from;
+            for (int s = 0; s < steps; s++)
+            {
+                for (int k = 0; k < n; k++)
+                {
+                    cur = ((cur + Direction) % n + n) % n;
+                    if (!Players[cur].Out) break;
+                }
+            }
+            return cur;
         }
 
         public List<RAction> GetLegalActions(int p)
@@ -293,12 +311,17 @@ namespace CardGames.Rainbow
 
                     if (pl.Hand.Count == 0)
                     {
-                        GameOver = true;
-                        Winner = p;
-                        Log?.Invoke($"{pl.Name} скинул все карты и победил!");
-                        return true;
+                        pl.Out = true;
+                        FinishOrder.Add(p);
+                        Log?.Invoke($"{pl.Name} скинул все карты — {FinishOrder.Count}-е место!");
+                        Sfx?.Invoke("bito");
+                        if (ActiveCount <= 1)
+                        {
+                            Finish();
+                            return true;
+                        }
                     }
-                    if (pl.Hand.Count == 1)
+                    else if (pl.Hand.Count == 1)
                     {
                         if (pl.AnnouncedLast)
                         {
@@ -330,7 +353,7 @@ namespace CardGames.Rainbow
                             Advance(2);
                             break;
                         case RKind.Reverse:
-                            if (Players.Count == 2)
+                            if (ActiveCount == 2 && !pl.Out)
                             {
                                 Log?.Invoke($"{pl.Name} ходит ещё раз");
                                 Advance(2);
@@ -342,6 +365,9 @@ namespace CardGames.Rainbow
                                 Advance(1);
                             }
                             break;
+                        case RKind.Double when pl.Out:
+                            Advance(1);
+                            break;
                         case RKind.Double:
                             DrewThisTurn = false;
                             DrawnCard = null;
@@ -351,7 +377,7 @@ namespace CardGames.Rainbow
                         case RKind.Storm:
                             foreach (var other in Players)
                             {
-                                if (other == pl) continue;
+                                if (other == pl || other.Out) continue;
                                 var c = DrawOne();
                                 if (c.HasValue) other.Hand.Add(c.Value);
                                 other.LacksColors.Clear();
@@ -414,13 +440,22 @@ namespace CardGames.Rainbow
                     break;
             }
 
-            if (!GameOver && idleTurns >= Players.Count * 3 && !CanDraw)
+            if (!GameOver && idleTurns >= ActiveCount * 3 && !CanDraw)
             {
-                GameOver = true;
-                Winner = Players.OrderBy(x => x.Hand.Count).First().Id;
-                Log?.Invoke($"Ходить некому. Меньше всего карт у {Players[Winner].Name} — победа!");
+                Log?.Invoke("Ходить некому — места по числу карт на руках");
+                Finish();
             }
             return true;
+        }
+
+        /// <summary>Конец игры: оставшиеся получают места по числу карт (меньше — выше).</summary>
+        void Finish()
+        {
+            foreach (var x in Players.Where(x => !x.Out).OrderBy(x => x.Hand.Count))
+                FinishOrder.Add(x.Id);
+            GameOver = true;
+            Loser = FinishOrder[FinishOrder.Count - 1];
+            Log?.Invoke($"Последним остался {Players[Loser].Name}");
         }
 
         void Advance(int steps)

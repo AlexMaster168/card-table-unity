@@ -10,6 +10,8 @@ namespace CardGames.UI
     public class RainbowTable : MonoBehaviour
     {
         App app;
+        GameSettings settings;
+        ScoreBook.Match match;
         RainbowGame game;
         System.Random rng;
         RectTransform layer;
@@ -23,6 +25,7 @@ namespace CardGames.UI
         public void Init(App app, GameSettings s, RectTransform parent)
         {
             this.app = app;
+            settings = s;
             rng = new System.Random();
 
             var players = new List<RPlayer> { new RPlayer { Name = "Вы", IsHuman = true } };
@@ -30,6 +33,7 @@ namespace CardGames.UI
                 players.Add(new RPlayer { Name = $"Бот {i + 1}", Level = s.LevelFor(i) });
 
             game = new RainbowGame(players, rng.Next());
+            match = ScoreBook.Current(s, players.Select(p => p.Name).ToList());
             game.Log += AddLog;
             game.Sfx += SoundManager.Play;
             lastTopId = game.Top.Id;
@@ -59,24 +63,33 @@ namespace CardGames.UI
             while (!game.GameOver)
             {
                 int p = game.Current;
-                if (game.Players[p].IsHuman)
+                if (game.Players[p].IsHuman && !App.DebugAutoHuman)
                 {
                     yield return null;
                     continue;
                 }
                 var a = RainbowBot.Choose(game, p, game.Players[p].Level, rng);
-                yield return new WaitForSeconds(a.Type == RActionType.Pass ? 0.45f : 0.9f);
+                float delay = a.Type == RActionType.Pass ? 0.45f : 0.9f;
+                if (game.Players[0].Out) delay *= 0.5f; // вы уже вышли — боты доигрывают быстрее
+                yield return new WaitForSeconds(delay);
                 lastPlayer = p;
                 game.Apply(p, a);
                 Redraw();
             }
             Redraw();
             yield return new WaitForSeconds(0.8f);
-            bool won = game.Winner == 0;
-            SoundManager.Play(won ? "win" : "lose");
-            TableUI.GameOver(layer, won ? "Победа!" : "Поражение",
-                won ? "Вы первым избавились от карт." : $"Первым скинул карты {game.Players[game.Winner].Name}.",
-                won, app.StartGame, app.ShowMenu);
+            int place = game.FinishOrder.IndexOf(0) + 1;
+            int n = game.Players.Count;
+            bool won = place == 1, last = place == n;
+            SoundManager.Play(last ? "lose" : "win");
+            string places = string.Join("   ", game.FinishOrder.Select((id, k) => $"{k + 1}. {game.Players[id].Name}"));
+            var gained = ScoreBook.RecordPlaces(settings, match, game.FinishOrder);
+            Redraw(); // панель счёта с новыми очками — под оверлеем
+            TableUI.GameOver(layer, won ? "Победа!" : last ? "Последнее место" : $"{place}-е место",
+                (won ? "Вы первым избавились от карт." : last ? "Вы остались с картами последним." : "Неплохо, но можно и выше.") +
+                "\nМеста:  " + places,
+                !last, app.StartGame, app.ShowMenu,
+                $"Счёт · сыграно {match.Rounds}\n{ScoreBook.MatchLine(match, gained)}");
         }
 
         /// <summary>Только для автоскриншотов: показать окно выбора цвета.</summary>
@@ -134,8 +147,11 @@ namespace CardGames.UI
             {
                 var p = game.Players[j];
                 string role = game.Current == j && !game.GameOver ? "ходит" : (p.Hand.Count == 1 ? "последняя!" : "");
+                int pl = game.FinishOrder.IndexOf(j) + 1;
+                bool done = p.Out || (game.GameOver && pl > 0);
                 TableUI.Opponent(L, TableUI.OpponentPos(j - 1, bots), p.Name, p.Level, p.Hand.Count, role,
-                    game.Current == j && !game.GameOver, false, rainbowBacks: true);
+                    game.Current == j && !game.GameOver, done, rainbowBacks: true,
+                    outText: pl == game.Players.Count ? "последнее место" : $"{pl}-е место");
             }
 
             // колода
@@ -178,7 +194,7 @@ namespace CardGames.UI
                 "Клади тот же <b>цвет</b> или то же <b>значение</b>\n" +
                 "<b>Ø</b> пропуск · <b>↔</b> разворот\n<b>+2</b> следующий берёт 2 (копится)\n" +
                 "<b>×2</b> Дубль — ходишь ещё раз\n<b>Радуга</b> — заказ цвета\n<b>Буря</b> — всем по карте + цвет\n" +
-                "Осталось 2 карты — жми «Последняя!»",
+                "Осталось 2 карты — жми «Последняя!»\nИграем до последнего",
                 20, new Color(0.9f, 0.95f, 0.9f, 0.85f), new Vector2(-745, 60), new Vector2(380, 240), TextAnchor.MiddleLeft);
 
             // рука
@@ -221,6 +237,7 @@ namespace CardGames.UI
                 UIKit.Button(L, game.BonusPlay ? "Закончить ход" : "Пас", new Vector2(830, by), new Vector2(230, 74),
                     UIKit.BtnGreen, () => Do(RAction.Pass()), 28);
 
+            TableUI.ScorePanel(L, new Vector2(790, -40), match);
             TableUI.LogBox(L, new Vector2(-745, -320), new Vector2(400, 190), log.Skip(Mathf.Max(0, log.Count - 6)).ToList());
 
             if (pendingWild.HasValue) ColorPicker(L, pendingWild.Value);
@@ -253,6 +270,8 @@ namespace CardGames.UI
         string StatusText(List<RAction> legal)
         {
             if (game.GameOver) return "Игра окончена";
+            if (game.Players[0].Out)
+                return $"Вы вышли — {game.FinishOrder.IndexOf(0) + 1}-е место. Боты доигрывают за остальные места";
             if (legal.Count == 0) return $"{game.Players[game.Current].Name} думает…";
             if (game.PendingDraw > 0) return $"На вас +{game.PendingDraw}: положите свою +2 или возьмите карты";
             if (game.BonusPlay) return "Дубль! Положите ещё карту или закончите ход";

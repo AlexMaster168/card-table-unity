@@ -11,6 +11,7 @@ namespace CardGames.Durak
     /// Средний — играет младшими картами, бережёт козыри.
     /// Сложный — плюс считает вышедшие карты, решает «взять выгоднее, чем отбиться»,
     /// переводит с умом и в эндшпиле атакует картами, которые нечем бить.
+    /// Проездным (показ козыря) средний и сложный пользуются всегда, когда можно.
     /// </summary>
     public static class DurakBot
     {
@@ -38,7 +39,7 @@ namespace CardGames.Durak
                 case DurakPhase.Defend:
                 {
                     if (rng.NextDouble() < 0.15) return DurakAction.Take();
-                    var transfers = legal.Where(a => a.Type == DurakActionType.Transfer).ToList();
+                    var transfers = legal.Where(a => a.Type == DurakActionType.Transfer || a.Type == DurakActionType.Show).ToList();
                     if (transfers.Count > 0 && rng.NextDouble() < 0.5) return Pick(transfers, rng);
                     var defends = legal.Where(a => a.Type == DurakActionType.Defend).ToList();
                     return defends.Count > 0 ? Pick(defends, rng) : DurakAction.Take();
@@ -115,6 +116,10 @@ namespace CardGames.Durak
 
         static DurakAction SmartDefend(DurakGame g, int me, List<Card> hand, List<DurakAction> legal, bool hard)
         {
+            // проездной ничего не стоит — карта остаётся в руке
+            var show = legal.Where(a => a.Type == DurakActionType.Show).ToList();
+            if (show.Count > 0) return show[0];
+
             var plan = DefensePlan(g, hand);
             var transfers = legal.Where(a => a.Type == DurakActionType.Transfer)
                                  .OrderBy(a => Value(g, a.Card)).ToList();
